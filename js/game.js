@@ -651,16 +651,18 @@
       el.textContent = text;
       this.dom.toastArea.appendChild(el);
 
-      while (this.dom.toastArea.children.length > 3) {
+      // Keep at most 2 compact translucent notifications so forward view always stays clear
+      while (this.dom.toastArea.children.length > 2) {
         this.dom.toastArea.removeChild(this.dom.toastArea.firstChild);
       }
 
+      const duration = (type === 'checkpoint' || type === 'etc') ? 2200 : 1750;
       setTimeout(() => {
         el.classList.add('fade-out');
         setTimeout(() => {
           if (el.parentNode) el.parentNode.removeChild(el);
-        }, 380);
-      }, 2700);
+        }, 340);
+      }, duration);
     }
 
     _formatTime(sec) {
