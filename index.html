@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="京葉道路 3D">
+  <title>E14 京葉道路 3D DRIVE — iPad・PC対応 運転者目線ドライブゲーム</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- 3D WebGL Canvas -->
+  <div id="canvas-container"></div>
+
+  <!-- Top In-Game Expressway HUD -->
+  <header id="hud-top" class="hidden">
+    <div class="hud-panel hud-route-panel">
+      <div class="route-badge">E14 京葉道路</div>
+      <div class="route-info">
+        <div class="route-header">
+          <span id="hud-section">篠崎IC (1) ➔ 江戸川大橋</span>
+          <span id="hud-mode-badge">E14 下り全線</span>
+        </div>
+        <div class="route-sub">
+          <span id="hud-city">東京都 江戸川区 篠崎町</span>
+          <span id="hud-dist">0.0 / 14.0 km</span>
+        </div>
+        <div class="progress-track">
+          <div id="hud-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-panel hud-right-panel">
+      <div class="hud-stats">
+        <span id="hud-combo" class="hidden">PASS x2</span>
+        <div class="stat-item">
+          <span class="stat-label">SCORE</span>
+          <span id="hud-score" class="stat-value">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">TIME</span>
+          <span id="hud-time" class="stat-value">00:00.0</span>
+        </div>
+      </div>
+      <div class="hud-actions">
+        <button id="btn-cam" class="hud-btn" title="視点切替 (C)">📷 運転席</button>
+        <button id="btn-time" class="hud-btn" title="時間帯切替 (T)">☀️ 昼</button>
+        <button id="btn-mute" class="hud-btn" title="音声切替 (M)">🔊</button>
+        <button id="btn-touch-toggle" class="hud-btn active" title="iPadタッチ操作パネル表示切替">📱 パネル</button>
+        <button id="btn-help" class="hud-btn" title="操作説明・ルート確認 (I)">❓ 操作</button>
+        <button id="btn-pause" class="hud-btn" title="ポーズ (Esc)">⏸</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Highway Checkpoint / ETC / Overtake Toast Notifications -->
+  <div id="toast-area"></div>
+
+  <!-- PC Compact Keyboard Legend (shown cleanly when touch panel is minimized on PC) -->
+  <div id="key-hint" class="hidden">
+    <kbd>W</kbd>/<kbd>↑</kbd> アクセル
+    <kbd>S</kbd>/<kbd>↓</kbd> ブレーキ
+    <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> ハンドル
+    <kbd>Q</kbd><kbd>E</kbd> ウインカー
+    <kbd>F</kbd> パッシング
+    <kbd>H</kbd> ホーン
+    <kbd>R</kbd> クルーズ
+    <kbd>C</kbd> 視点
+  </div>
+
+  <!-- iPad-First Multi-Touch Cockpit Controls (also clickable on PC!) -->
+  <div id="touch-controls" class="hidden">
+    <!-- Left Thumb Cluster: Signals / Horn + Steering Buttons & Slide Bar -->
+    <div class="ipad-left-cluster">
+      <div class="ipad-mini-row">
+        <button id="tc-blink-l" class="tc-mini" title="左ウインカー (Q)">◀ 指示器</button>
+        <button id="tc-blink-r" class="tc-mini" title="右ウインカー (E)">指示器 ▶</button>
+        <button id="tc-pass" class="tc-mini" title="パッシング (F)">🔦 パッシング</button>
+        <button id="tc-horn" class="tc-mini" title="クラクション (H)">📣 ホーン</button>
+      </div>
+
+      <!-- Button Steering + Analog Swipe Track -->
+      <div id="tc-steer-wrap" class="steer-pad-wrap">
+        <div class="steer-btn-row">
+          <button id="tc-left" class="tc-steer-btn" aria-label="左ハンドル">◀<span>左へ</span></button>
+          <button id="tc-right" class="tc-steer-btn" aria-label="右ハンドル">▶<span>右へ</span></button>
+        </div>
+        <div id="tc-steer-slider" class="steer-slider" title="左右スライドで滑らかにハンドル操作">
+          <span class="steer-slider-label">◀ スライドで微調整ハンドル ▶</span>
+          <div id="tc-steer-knob" class="steer-slider-knob"></div>
+        </div>
+      </div>
+
+      <!-- Active Gyro indicator when Tilt mode is enabled -->
+      <div id="tc-gyro-box" class="gyro-status-box hidden">
+        <span class="gyro-title">📱 iPad 傾きステアリング ON</span>
+        <div class="gyro-bar-track"><div id="tc-gyro-dot" class="gyro-bar-dot"></div></div>
+        <button id="btn-gyro-off" class="tc-mini">タッチ操作に戻す</button>
+      </div>
+    </div>
+
+    <!-- Right Thumb Cluster: Auto-Cruise + Automotive Brake & Accel Pedals -->
+    <div class="ipad-right-cluster">
+      <div class="ipad-mini-row right-align">
+        <button id="tc-cruise" class="tc-mini tc-cruise-btn" title="オートクルーズ (R)">🛣️ クルーズ OFF</button>
+        <button id="tc-gyro-toggle" class="tc-mini" title="iPad本体を傾けてハンドル操作">🧭 傾き操作</button>
+      </div>
+      <div class="pedal-row">
+        <button id="tc-brake" class="pedal-btn pedal-brake" aria-label="ブレーキ">
+          <span class="pedal-icon">■</span>
+          <span class="pedal-jp">ブレーキ</span>
+          <span class="pedal-en">BRAKE</span>
+        </button>
+        <button id="tc-accel" class="pedal-btn pedal-accel" aria-label="アクセル">
+          <span class="pedal-icon">▲</span>
+          <span class="pedal-jp">アクセル</span>
+          <span class="pedal-en">ACCEL</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Start / Title Screen Overlay -->
+  <section id="start-overlay" class="overlay">
+    <div class="menu-card start-card">
+      <!-- AI-Generated Photorealistic Keiyo Road Hero Banner -->
+      <div class="hero-banner" id="hero-banner">
+        <div class="hero-scrim">
+          <div class="title-shield">E14</div>
+          <div class="title-text">
+            <h1>京葉道路 3D DRIVE</h1>
+            <p>iPad・PC対応 運転者目線ドライブ — 篠崎IC ➔ 江戸川大橋 ➔ 船橋料金所 ➔ 幕張 ➔ 蘇我IC</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="setup-columns">
+        <div class="option-section">
+          <span class="option-label">ドライブモード</span>
+          <div class="pill-row">
+            <button class="pill-btn active" data-mode="cruise">🏁 下り全線 (14km)</button>
+            <button class="pill-btn" data-mode="endless">♾️ エンドレス周回</button>
+          </div>
+        </div>
+
+        <div class="option-section">
+          <span class="option-label">時間帯（360°実写風スカイ）</span>
+          <div class="pill-row three-col">
+            <button class="pill-btn active" data-time="day">☀️ 昼</button>
+            <button class="pill-btn" data-time="sunset">🌅 夕方</button>
+            <button class="pill-btn" data-time="night">🌙 夜</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Controls & Real Route Explanation Tabs -->
+      <div class="info-tabs-wrap">
+        <div class="info-tabs">
+          <button class="tab-btn active" data-tab="ipad">📱 iPad・タッチ操作</button>
+          <button class="tab-btn" data-tab="pc">💻 PCキーボード操作</button>
+          <button class="tab-btn" data-tab="route">🗺️ 実在ルート・見どころ</button>
+        </div>
+
+        <div id="tab-ipad" class="tab-panel active">
+          <div class="guide-grid">
+            <div class="guide-item"><strong>左手：ハンドル操作</strong><span>「◀ 左へ / ▶ 右へ」ボタン、または下部の<strong>スライドバー</strong>を左右にドラッグして滑らかに操舵！</span></div>
+            <div class="guide-item"><strong>右手：ペダル操作</strong><span>緑の<strong>アクセル</strong>で加速、赤の<strong>ブレーキ</strong>で減速。左右の親指で同時操作（マルチタッチ）OK！</span></div>
+            <div class="guide-item"><strong>🧭 傾き操作 ＆ 🛣️ クルーズ</strong><span>「傾き操作」でiPadをハンドルのように傾けて運転可能。「クルーズ」ONで制限速度を自動巡航！</span></div>
+            <div class="guide-item"><strong>補助スイッチ</strong><span>ウインカー・パッシング（前の車に道を譲ってもらう）・ホーンもワンタップ！横向きプレイ推奨。</span></div>
+          </div>
+        </div>
+
+        <div id="tab-pc" class="tab-panel">
+          <div class="controls-grid">
+            <div><span>アクセル / ブレーキ</span><span><kbd>W</kbd><kbd>S</kbd> または <kbd>↑</kbd><kbd>↓</kbd></span></div>
+            <div><span>ハンドル操作</span><span><kbd>A</kbd><kbd>D</kbd> または <kbd>←</kbd><kbd>→</kbd></span></div>
+            <div><span>ウインカー (左/右)</span><span><kbd>Q</kbd> / <kbd>E</kbd></span></div>
+            <div><span>パッシング / ホーン</span><span><kbd>F</kbd> / <kbd>H</kbd></span></div>
+            <div><span>オートクルーズ切替</span><span><kbd>R</kbd></span></div>
+            <div><span>視点 / 時間帯 / 音声</span><span><kbd>C</kbd> / <kbd>T</kbd> / <kbd>M</kbd></span></div>
+            <div><span>急ブレーキ / ポーズ</span><span><kbd>Space</kbd> / <kbd>Esc</kbd></span></div>
+            <div><span>操作ガイドを開く</span><span><kbd>I</kbd>（右上の❓ボタンも可）</span></div>
+          </div>
+        </div>
+
+        <div id="tab-route" class="tab-panel">
+          <div class="route-timeline">
+            <span><strong>1 篠崎IC</strong>（江戸川区）</span> ➔
+            <span><strong>江戸川大橋</strong>（スカイツリー遠景）</span> ➔
+            <span><strong>1-1 京葉JCT</strong>（C3外環道）</span> ➔
+            <span><strong>2 京葉市川IC</strong></span> ➔
+            <span><strong>京葉市川PA</strong>（鬼高）</span> ➔
+            <span><strong>3 原木IC</strong>（西船橋）</span> ➔
+            <span><strong>船橋本線料金所</strong>（ETC減速通過！）</span> ➔
+            <span><strong>4 船橋IC</strong>（80km/h区間へ）</span> ➔
+            <span><strong>5 花輪IC</strong>（津田沼・ららぽーと）</span> ➔
+            <span><strong>6 幕張IC</strong></span> ➔
+            <span><strong>Pasar幕張</strong>（幕張新都心）</span> ➔
+            <span><strong>7 武石IC</strong></span> ➔
+            <span><strong>8 穴川IC</strong>（千葉都市モノレール交差）</span> ➔
+            <span><strong>9 貝塚IC</strong></span> ➔
+            <span><strong>10 千葉東JCT</strong>（東金道）</span> ➔
+            <span><strong>11 松ヶ丘IC</strong></span> ➔
+            <span><strong>12 蘇我IC</strong>（ゴール・館山道接続）</span>
+          </div>
+        </div>
+      </div>
+
+      <button id="btn-start" class="primary-btn">🚗 京葉道路（篠崎IC）から出発！</button>
+    </div>
+  </section>
+
+  <!-- In-Game Help & Controls Guide Modal -->
+  <section id="help-overlay" class="overlay hidden">
+    <div class="menu-card help-card">
+      <div class="help-header">
+        <h2>📖 操作ガイド・京葉道路ドライブのコツ</h2>
+        <button id="btn-help-close" class="hud-btn">✕ 閉じる</button>
+      </div>
+
+      <div class="help-columns">
+        <div class="help-block">
+          <h3>📱 iPad・タッチ操作</h3>
+          <ul>
+            <li><strong>左下のボタン / スライドバー</strong>：左右ステアリング（スライドで微調整OK）</li>
+            <li><strong>右下のペダル</strong>：緑＝アクセル、赤＝ブレーキ（両手同時押し対応）</li>
+            <li><strong>🛣️ クルーズ</strong>：道路の制限速度（60 / 80km/h）に合わせて自動巡航</li>
+            <li><strong>🧭 傾き操作</strong>：iPad本体をハンドルのように傾けてステアリング</li>
+            <li><strong>🔦 パッシング / 📣 ホーン</strong>：追越車線の前方車両に左へ譲ってもらえます</li>
+          </ul>
+        </div>
+        <div class="help-block">
+          <h3>💻 PCキーボード操作</h3>
+          <ul>
+            <li><kbd>W</kbd>/<kbd>↑</kbd> アクセル　<kbd>S</kbd>/<kbd>↓</kbd> ブレーキ　<kbd>Space</kbd> 急ブレーキ</li>
+            <li><kbd>A</kbd><kbd>D</kbd> または <kbd>←</kbd><kbd>→</kbd> ハンドル操作</li>
+            <li><kbd>Q</kbd>/<kbd>E</kbd> 左右ウインカー　<kbd>F</kbd> パッシング　<kbd>H</kbd> ホーン</li>
+            <li><kbd>R</kbd> オートクルーズ　<kbd>C</kbd> 視点切替　<kbd>T</kbd> 昼/夕/夜切替</li>
+            <li>右上の<strong>「📱 パネル」</strong>ボタンで画面上のタッチパネルの表示/非表示を切替できます</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="help-tips">
+        <strong>💡 高得点＆リアル体験のコツ：</strong>
+        船橋本線料金所（5.1km地点）では紫の<strong>ETC専用レーン</strong>を75km/h以下で通過すると<strong>PERFECTボーナス（+600pt）</strong>！
+        また、65km/h以上で安全に他車を追い越すと<strong>クリーンパス連続コンボ</strong>が発生します。
+      </div>
+
+      <button id="btn-help-resume" class="primary-btn">▶ ドライブに戻る</button>
+    </div>
+  </section>
+
+  <!-- Pause Overlay -->
+  <section id="pause-overlay" class="overlay hidden">
+    <div class="menu-card" style="max-width: 420px;">
+      <div class="title-banner">
+        <div class="title-shield">PA</div>
+        <div class="title-text">
+          <h1>一時停止中</h1>
+          <p>PAでひと休み — いつでも再開できます</p>
+        </div>
+      </div>
+      <button id="btn-resume" class="primary-btn">▶ ドライブを再開</button>
+      <button id="btn-open-help-pause" class="secondary-btn">📖 操作方法・ルートを確認</button>
+      <div class="btn-row">
+        <button id="btn-restart-pause" class="secondary-btn">↺ 篠崎ICからやり直す</button>
+        <button id="btn-menu-pause" class="secondary-btn">🏠 タイトルへ</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Goal / Finish Summary Overlay -->
+  <section id="finish-overlay" class="overlay hidden">
+    <div class="menu-card">
+      <div class="finish-header">
+        <div>
+          <span class="option-label" style="color: #5cf2ba;">E14 KEIYO ROAD COMPLETE — 千葉市中央区</span>
+          <h2 style="font-size: 24px; margin-top: 2px;">蘇我IC (12) 到着！ お疲れ様でした</h2>
+        </div>
+        <div id="fin-rank" class="rank-badge rank-s">S</div>
+      </div>
+
+      <div class="result-grid">
+        <div class="result-box">
+          <span class="r-label">総合スコア</span>
+          <span id="fin-score" class="r-val">0 pt</span>
+        </div>
+        <div class="result-box">
+          <span class="r-label">走行タイム</span>
+          <span id="fin-time" class="r-val">00:00.0</span>
+        </div>
+        <div class="result-box">
+          <span class="r-label">平均速度 / 最高速度</span>
+          <span class="r-val"><span id="fin-avg-spd">0</span> / <span id="fin-max-spd">0</span></span>
+        </div>
+        <div class="result-box">
+          <span class="r-label">船橋本線料金所 ETC</span>
+          <span id="fin-etc" class="r-val">-</span>
+        </div>
+        <div class="result-box">
+          <span class="r-label">クリーンパス回数</span>
+          <span id="fin-passes" class="r-val">0 回</span>
+        </div>
+        <div class="result-box">
+          <span class="r-label">接触回数</span>
+          <span id="fin-collisions" class="r-val">0 回</span>
+        </div>
+      </div>
+
+      <button id="btn-replay" class="primary-btn">🚗 もう一度 京葉道路を走る</button>
+      <div class="btn-row">
+        <button id="btn-endless-go" class="secondary-btn">♾️ エンドレス周回に挑戦</button>
+        <button id="btn-menu-fin" class="secondary-btn">🏠 タイトルへ戻る</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Local Three.js + Photorealistic AI-Generated Assets Bundle + Game Modules -->
+  <script src="vendor/three.min.js"></script>
+  <script src="js/generatedAssets.js"></script>
+  <script src="js/courseData.js"></script>
+  <script src="js/textures.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/traffic.js"></script>
+  <script src="js/cockpit.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
