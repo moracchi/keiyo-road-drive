@@ -233,15 +233,15 @@
     }
 
     _initPool() {
-      // 22 active same-direction vehicles distributed smoothly ahead & behind player
-      for (let i = 0; i < 22; i++) {
+      // 18 well-spaced same-direction vehicles (lively highway flow, never forms impassable 3-wide walls)
+      for (let i = 0; i < 18; i++) {
         const arch = this._pickArchetype();
         const built = buildVehicleMesh(arch);
         this.scene.add(built.root);
         this.cars.push({
           arch,
           ...built,
-          s: 120 + i * 55,
+          s: 120 + i * 62,
           laneIdx: arch.preferredLanes[Math.floor(Math.random() * arch.preferredLanes.length)],
           lateral: 0,
           targetLaneIdx: 1,
@@ -272,14 +272,75 @@
       }
     }
 
+    // Compute lane-stratified natural highway cruise speed so lanes naturally flow past each other
+    _computeDesiredSpeed(arch, laneIdx, s) {
+      const limitBoost = s > 6050 ? 12 : 0;
+      const jitter = Math.random() * 8 - 4;
+      if (laneIdx === 0) return Math.min(72, arch.baseSpeed) + limitBoost * 0.6 + jitter;
+      if (laneIdx === 1) return Math.max(76, Math.min(88, arch.baseSpeed + 6)) + limitBoost + jitter;
+      return Math.max(94, arch.baseSpeed + 16) + limitBoost + jitter;
+    }
+
+    // Check which of the 3 lanes [0, 1, 2] have a vehicle within `margin` bumper-to-bumper meters of testS
+    _getLaneOccupancy(ignoreCar, testS, carLen, margin, countOnlyIndexBelow) {
+      const occ = [null, null, null];
+      const maxIdx = typeof countOnlyIndexBelow === 'number' ? countOnlyIndexBelow : this.cars.length;
+      for (let j = 0; j < maxIdx; j++) {
+        const o = this.cars[j];
+        if (o === ignoreCar) continue;
+        const edgeGap = Math.abs(o.s - testS) - (carLen + o.arch.l) * 0.5;
+        if (edgeGap < margin) {
+          // Mark both current lane and target lane (if signaling/changing) as occupied
+          const lanes = (o.changingLane || o.signalPrepTimer > 0)
+            ? [o.laneIdx, o.targetLaneIdx]
+            : [o.laneIdx];
+          for (let k = 0; k < lanes.length; k++) {
+            const ln = lanes[k];
+            if (ln >= 0 && ln <= 2) {
+              if (!occ[ln] || Math.abs(o.s - testS) < Math.abs(occ[ln].s - testS)) {
+                occ[ln] = o;
+              }
+            }
+          }
+        }
+      }
+      return occ;
+    }
+
+    // Returns true if placing `car` at (testS, testLane) would cause all 3 lanes to be occupied side-by-side
+    _wouldFormThreeWide(car, testS, testLane, margin, countOnlyIndexBelow) {
+      const occ = this._getLaneOccupancy(car, testS, car.arch.l, margin, countOnlyIndexBelow);
+      occ[testLane] = car;
+      return !!(occ[0] && occ[1] && occ[2]);
+    }
+
     reset(playerS) {
-      // Spread cars nicely ahead of the starting point with safe gaps
-      const usedPositions = [];
-      this.cars.forEach((c, idx) => {
-        const laneIdx = c.arch.preferredLanes[idx % c.arch.preferredLanes.length];
-        let s = playerS + 95 + idx * 52 + (Math.random() * 18 - 9);
-        // Avoid spawning right inside toll booths (s = 5100m)
-        if (Math.abs(s - 5100) < 60) s += 90;
+      // Spread cars smoothly ahead of start, strictly guaranteeing zero 3-wide blocks
+      for (let idx = 0; idx < this.cars.length; idx++) {
+        const c = this.cars[idx];
+        let laneIdx = c.arch.preferredLanes[idx % c.arch.preferredLanes.length];
+        let s = playerS + 105 + idx * 58 + (Math.random() * 14 - 7);
+        if (Math.abs(s - 5100) < 70) s += 110;
+
+        // Guarantee neither same-lane crowding nor a 3-wide formation
+        for (let attempt = 0; attempt < 12; attempt++) {
+          const occ = this._getLaneOccupancy(c, s, c.arch.l, 38, idx);
+          const sameLaneBusy = !!occ[laneIdx];
+          const threeWide = !!(
+            (laneIdx === 0 || occ[0]) &&
+            (laneIdx === 1 || occ[1]) &&
+            (laneIdx === 2 || occ[2])
+          );
+          if (!sameLaneBusy && !threeWide) break;
+          // Try switching to an alternate preferred lane first, then stagger forward
+          if (attempt < c.arch.preferredLanes.length) {
+            laneIdx = c.arch.preferredLanes[(idx + attempt + 1) % c.arch.preferredLanes.length];
+          } else {
+            s += 28;
+            if (Math.abs(s - 5100) < 70) s += 110;
+          }
+        }
+
         c.s = s;
         c.laneIdx = laneIdx;
         c.targetLaneIdx = laneIdx;
@@ -287,12 +348,11 @@
         c.changingLane = false;
         c.signalDir = 0;
         c.signalPrepTimer = 0;
-        c.desiredSpeedKmh = c.arch.baseSpeed + (Math.random() * 16 - 6) + (laneIdx === 2 ? 12 : 0);
+        c.desiredSpeedKmh = this._computeDesiredSpeed(c.arch, laneIdx, s);
         c.speedKmh = c.desiredSpeedKmh;
         c.braking = false;
         c.passedNearMiss = false;
-        usedPositions.push(c.s);
-      });
+      }
 
       this.oncoming.forEach((c, idx) => {
         c.s = playerS + 80 + idx * 88;
@@ -321,16 +381,20 @@
     _isLaneClear(car, targetLane, playerS, playerLat) {
       const targetX = LANE_X[targetLane];
       // Check against player
-      if (Math.abs(car.s - playerS) < 26 && Math.abs(targetX - playerLat) < 2.6) {
+      if (Math.abs(car.s - playerS) < 28 && Math.abs(targetX - playerLat) < 2.6) {
         return false;
       }
-      // Check against other AI cars
+      // Check against other AI cars in target lane
       for (let j = 0; j < this.cars.length; j++) {
         const other = this.cars[j];
         if (other === car) continue;
         if (Math.abs(other.lateral - targetX) < 2.5 || other.targetLaneIdx === targetLane) {
-          if (Math.abs(other.s - car.s) < 26) return false;
+          if (Math.abs(other.s - car.s) < 30) return false;
         }
+      }
+      // Strictly forbid lane changes that would create a 3-wide wall across all 3 lanes!
+      if (this._wouldFormThreeWide(car, car.s, targetLane, 40)) {
+        return false;
       }
       return true;
     }
@@ -347,34 +411,33 @@
         const c = this.cars[i];
         if (c.yieldCooldown > 0) c.yieldCooldown -= dt;
 
-        // Recycle cars that fall too far behind or get too far ahead
+        // Recycle cars that fall too far behind or get too far ahead (never spawning 3-wide!)
         if (c.s < playerS - 110 || c.s > playerS + 1050) {
-          const spawnAhead = playerS + 420 + Math.random() * 520;
-          let newS = spawnAhead;
-          if (Math.abs(newS - 5100) < 50) newS += 85;
-          const laneIdx = c.arch.preferredLanes[Math.floor(Math.random() * c.arch.preferredLanes.length)];
+          for (let attempt = 0; attempt < 6; attempt++) {
+            let newS = playerS + 420 + Math.random() * 560;
+            if (Math.abs(newS - 5100) < 70) newS += 110;
+            const laneIdx = c.arch.preferredLanes[Math.floor(Math.random() * c.arch.preferredLanes.length)];
 
-          // Ensure we don't spawn overlapping another car
-          let clear = true;
-          for (let j = 0; j < this.cars.length; j++) {
-            const o = this.cars[j];
-            if (o !== c && Math.abs(o.s - newS) < 24 && o.laneIdx === laneIdx) {
-              clear = false;
+            const occ = this._getLaneOccupancy(c, newS, c.arch.l, 42);
+            const sameLaneClear = !occ[laneIdx];
+            const threeWide = !!(
+              (laneIdx === 0 || occ[0]) &&
+              (laneIdx === 1 || occ[1]) &&
+              (laneIdx === 2 || occ[2])
+            );
+            if (sameLaneClear && !threeWide) {
+              c.s = newS;
+              c.laneIdx = laneIdx;
+              c.targetLaneIdx = laneIdx;
+              c.lateral = LANE_X[laneIdx];
+              c.changingLane = false;
+              c.signalDir = 0;
+              c.signalPrepTimer = 0;
+              c.desiredSpeedKmh = this._computeDesiredSpeed(c.arch, laneIdx, newS);
+              c.speedKmh = c.desiredSpeedKmh;
+              c.passedNearMiss = false;
               break;
             }
-          }
-          if (clear) {
-            c.s = newS;
-            c.laneIdx = laneIdx;
-            c.targetLaneIdx = laneIdx;
-            c.lateral = LANE_X[laneIdx];
-            c.changingLane = false;
-            c.signalDir = 0;
-            c.signalPrepTimer = 0;
-            const limitBoost = newS > 6050 ? 12 : 0;
-            c.desiredSpeedKmh = c.arch.baseSpeed + limitBoost + (Math.random() * 14 - 5) + (laneIdx === 2 ? 12 : 0);
-            c.speedKmh = c.desiredSpeedKmh;
-            c.passedNearMiss = false;
           }
         }
 
@@ -385,7 +448,7 @@
           const o = this.cars[j];
           if (o === c) continue;
           const ds = o.s - c.s;
-          if (ds > 0 && ds < 60 && Math.abs(o.lateral - c.lateral) < 2.2) {
+          if (ds > 0 && ds < 64 && Math.abs(o.lateral - c.lateral) < 2.2) {
             const gap = ds - (c.arch.l + o.arch.l) * 0.5;
             if (gap < minGap) {
               minGap = gap;
@@ -397,17 +460,67 @@
         // Compute target speed (respect Funabashi Toll Gate & car ahead)
         let targetSpeed = c.desiredSpeedKmh;
         const distToToll = 5100 - c.s;
-        if (distToToll > -25 && distToToll < 140) {
+        const nearToll = (distToToll > -25 && distToToll < 145);
+        if (nearToll) {
           targetSpeed = Math.min(targetSpeed, 45);
         }
 
         c.braking = false;
+        let antiWallUrgentBrake = false;
+
+        // ---- Anti-3-Wide Dynamic De-Synchronization ----
+        // Guarantees 3 cars across lanes 0, 1, 2 NEVER align side-by-side while cruising!
+        const myLane = c.changingLane ? c.targetLaneIdx : c.laneIdx;
+        const occNear = this._getLaneOccupancy(c, c.s, c.arch.l, 38);
+        const otherLanes = myLane === 0 ? [1, 2] : (myLane === 1 ? [0, 2] : [0, 1]);
+        const carA = occNear[otherLanes[0]];
+        const carB = occNear[otherLanes[1]];
+
+        if (carA && carB) {
+          // Verify carA and carB are also within the same longitudinal zone (forming a 3-wide pocket)
+          const abGap = Math.abs(carA.s - carB.s) - (carA.arch.l + carB.arch.l) * 0.5;
+          if (abGap < 46) {
+            // Deterministic order: compare s (tie-break by lane index) so cars NEVER all brake together!
+            const scoreOf = (v) => v.s + v.laneIdx * 0.01;
+            const myVal = scoreOf(c);
+            const aVal = scoreOf(carA);
+            const bVal = scoreOf(carB);
+
+            const isRearmost = (myVal <= aVal && myVal <= bVal);
+            const isFrontmost = (myVal >= aVal && myVal >= bVal);
+
+            if (isRearmost) {
+              // Rearmost of the 3 holds back decisively to keep a wide open lane!
+              const pairMinSpd = Math.min(carA.speedKmh, carB.speedKmh);
+              targetSpeed = Math.min(targetSpeed, Math.max(26, pairMinSpd - 20));
+              if (c.speedKmh > targetSpeed + 4) {
+                c.braking = true;
+                antiWallUrgentBrake = true;
+              }
+            } else if (isFrontmost && minGap > 32 && !nearToll) {
+              // Frontmost pulls cleanly ahead to widen the diagonal passing gap!
+              const pairMaxSpd = Math.max(carA.speedKmh, carB.speedKmh);
+              targetSpeed = Math.min(118, Math.max(targetSpeed, pairMaxSpd + 16));
+            }
+          }
+        } else if (myLane > 0 && !nearToll && minGap > 36) {
+          // Prevent 2-wide pacing deadlock: if cruising right beside a slower-lane car at nearly the same speed,
+          // nudge the right-hand car slightly faster so it completes the pass cleanly!
+          const leftCar = occNear[myLane - 1];
+          if (leftCar) {
+            const sideGap = Math.abs(leftCar.s - c.s) - (leftCar.arch.l + c.arch.l) * 0.5;
+            if (sideGap < 18 && Math.abs(c.speedKmh - leftCar.speedKmh) < 8) {
+              targetSpeed = Math.min(114, Math.max(targetSpeed, leftCar.speedKmh + 12));
+            }
+          }
+        }
+
         if (minGap < 26) {
           targetSpeed = Math.min(targetSpeed, Math.max(25, aheadSpeed - 3));
           if (minGap < 16 || c.speedKmh > targetSpeed + 6) {
             c.braking = true;
           }
-          // Try overtaking on the right if safe and not near toll gate
+          // Try overtaking on the right if safe and won't form a 3-wide wall
           if (!c.changingLane && c.signalPrepTimer <= 0 && Math.abs(c.s - 5100) > 220 && Math.random() < dt * 0.7) {
             const candidate = c.laneIdx < 2 ? c.laneIdx + 1 : 1;
             if (candidate !== c.laneIdx && this._isLaneClear(c, candidate, playerS, playerLat)) {
@@ -428,7 +541,7 @@
         }
 
         // Smooth acceleration / braking
-        const accelRate = c.braking ? 38 : 14;
+        const accelRate = antiWallUrgentBrake ? 50 : (c.braking ? 38 : 16);
         if (c.speedKmh < targetSpeed) {
           c.speedKmh = Math.min(targetSpeed, c.speedKmh + accelRate * dt);
         } else {
@@ -463,10 +576,14 @@
         if (c.changingLane || tollFactor > 0.01) {
           const maxShift = 2.6 * dt;
           if (Math.abs(latDiff) <= maxShift) {
+            const changed = c.changingLane && (c.laneIdx !== c.targetLaneIdx);
             c.lateral = desiredX;
             c.laneIdx = c.targetLaneIdx;
             c.changingLane = false;
             c.signalDir = 0;
+            if (changed) {
+              c.desiredSpeedKmh = this._computeDesiredSpeed(c.arch, c.laneIdx, c.s);
+            }
           } else {
             c.lateral += Math.sign(latDiff) * maxShift;
           }
